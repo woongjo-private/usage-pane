@@ -7,7 +7,10 @@ APP=build/UsageBar.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/Info.plist"
-swiftc -O -swift-version 5 -module-cache-path build/ModuleCache -parse-as-library -o "$APP/Contents/MacOS/UsageBar" UsageBar.swift CodexUsage.swift
+# 대상을 안 주면 swiftc 가 SDK 기준 버전(28.0)으로 묶어 그보다 낮은 macOS(27.2)에서 open 이 -10825 로 거부된다.
+# Info.plist 의 LSMinimumSystemVersion 과 같은 값으로 맞춘다.
+MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos$MIN_OS" -module-cache-path build/ModuleCache -parse-as-library -o "$APP/Contents/MacOS/UsageBar" UsageBar.swift CodexUsage.swift
 # 서명이 없으면 실행할 때마다 Gatekeeper 가 막아 ad-hoc 서명을 붙인다.
 codesign --force --sign - "$APP"
 echo "$PWD/$APP"
