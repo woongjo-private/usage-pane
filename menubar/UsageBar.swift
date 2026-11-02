@@ -29,10 +29,8 @@ let DEFAULT_MINUTES = 1
 let MIN_MINUTES = 1
 let MAX_MINUTES = 1440
 let MINUTE_CHOICES = [1, 3, 5, 10, 30]
-// 리셋 여부와 흐리게 그리기는 읽기 주기와 상관없이 1분마다 다시 계산한다.
+// 리셋 여부는 읽기 주기와 상관없이 1분마다 다시 계산한다.
 let RENDER_INTERVAL: TimeInterval = 60
-// 이보다 오래된 측정값은 메뉴 막대에서 흐리게 그린다.
-let STALE_AFTER: TimeInterval = 15 * 60
 
 // 한국어 사용자를 위한 도구라 리셋 시각은 KST 로 고정해 보여 준다 (usage-pane 과 같다).
 let KST = TimeZone(identifier: "Asia/Seoul")!
@@ -237,8 +235,8 @@ final class UsageStatusView: NSView {
 
 func statusRow(_ provider: String, limits: Limits?, now: Date, codex: Bool = false, failed: Bool = false) -> NSAttributedString {
   let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
-  let stale = failed || (limits.map { now.timeIntervalSince($0.measuredAt) > STALE_AFTER } ?? true)
-  let plain: NSColor = stale ? .secondaryLabelColor : .labelColor
+  // 오래된 측정값도 흐리게 그리지 않는다. 측정 시각은 메뉴에서 본다.
+  let plain = NSColor.labelColor
   let title = NSMutableAttributedString(string: provider.padding(toLength: 7, withPad: " ", startingAt: 0), attributes: [
     .font: NSFont.monospacedSystemFont(ofSize: 9, weight: .medium), .foregroundColor: plain,
   ])
@@ -249,7 +247,7 @@ func statusRow(_ provider: String, limits: Limits?, now: Date, codex: Bool = fal
   for (index, part) in barParts(limits, now: now, codex: codex).enumerated() {
     if index > 0 { title.append(NSAttributedString(string: "\t· ", attributes: [.font: font, .foregroundColor: plain])) }
     title.append(NSAttributedString(string: "\(part.label) ", attributes: [.font: font, .foregroundColor: plain]))
-    let color = stale ? plain : part.used.flatMap(toneColor) ?? plain
+    let color = part.used.flatMap(toneColor) ?? plain
     title.append(NSAttributedString(string: part.used.map(percentText) ?? "—", attributes: [.font: font, .foregroundColor: color]))
   }
   if failed { title.append(NSAttributedString(string: " !", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])) }

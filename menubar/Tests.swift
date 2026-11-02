@@ -51,6 +51,14 @@ struct Tests {
     check(usedOf(held!.windows[0], now: later) == 0, "usedOf: 리셋 지나면 0%")
     check(percentText(43.5) == "44%" && percentText(27.0) == "27%" && percentText(100) == "100%", "percentText: 정수로 반올림")
 
+    // 오래된 측정값도 흐리게 그리지 않는다
+    let oldRow = statusRow("Claude", limits: held, now: held!.measuredAt.addingTimeInterval(60 * 60))
+    var colors: [NSColor] = []
+    oldRow.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: oldRow.length)) { value, _, _ in
+      if let color = value as? NSColor { colors.append(color) }
+    }
+    check(colors.contains(.labelColor) && !colors.contains(.secondaryLabelColor), "statusRow: 한 시간 지난 측정값도 흐리게 그리지 않는다")
+
     // Codex 창의 기간과 버킷을 기준으로 구분한다. primary/secondary 위치로 추측하지 않는다.
     let both = parseCodexLimits(json("""
     {"rateLimitsByLimitId":{"codex":{
