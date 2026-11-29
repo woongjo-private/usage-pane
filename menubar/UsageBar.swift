@@ -212,6 +212,20 @@ func menuLines(_ limits: Limits?, now: Date, codex: Bool = false) -> [MenuLine] 
   return lines
 }
 
+// 조회 중 표시는 마지막 줄(측정 시각, 값이 없으면 안내) 자리에 넣어 줄 수를 그대로 둔다.
+// 새로고침은 메뉴를 연 채로 하므로 줄 수가 바뀌면 아래 항목이 밀려 마우스 아래에 '갱신 주기'나 '종료'가 온다.
+func codexMenuLines(_ limits: Limits?, now: Date, error: CodexReadError?, refreshing: Bool) -> [MenuLine] {
+  var lines = menuLines(limits, now: now, codex: true)
+  if let error {
+    if limits == nil { lines = [] }
+    lines.append(MenuLine(text: error.description, indent: 0))
+    if limits != nil { lines.append(MenuLine(text: "마지막으로 조회한 값을 표시 중입니다", indent: 1)) }
+  } else if refreshing {
+    lines[lines.count - 1] = MenuLine(text: "사용량 조회 중…", indent: lines[lines.count - 1].indent)
+  }
+  return lines
+}
+
 // MARK: - 메뉴 막대
 
 // NSStatusBarButton의 기본 제목은 한 줄 기준이므로, 클릭은 버튼에 전달하고 두 줄만 직접 그린다.
@@ -255,6 +269,78 @@ func statusRow(_ provider: String, limits: Limits?, now: Date, codex: Bool = fal
   return title
 }
 
+// MARK: - 메뉴
+
+// 눌러도 메뉴를 닫지 않는 항목. 일반 NSMenuItem 은 누르는 순간 메뉴가 닫히므로 view 를 붙여 클릭을 직접 받는다.
+// view 가 붙은 항목은 AppKit 이 제목·단축키·강조를 그리지 않아 일반 항목과 같은 모양으로 직접 그린다.
+// 치수와 색은 macOS 27.2 의 일반 항목에서 잰 값이다: 줄 24pt, 제목 x 14pt·높이 16pt·메뉴 글꼴,
+// 강조는 좌우 5pt 안쪽·모서리 7pt·강조색, 단축키는 오른쪽 13pt 여백에 ⌘(command 심벌 13×12)와 글자.
+final class StayOpenMenuItemView: NSView {
+  let onPress: () -> Void
+  private let titleCell = NSTextFieldCell(textCell: "")
+  private let commandCell = NSTextFieldCell(textCell: "")
+  private let keyCell = NSTextFieldCell(textCell: "")
+
+  init(title: String, key: String, onPress: @escaping () -> Void) {
+    self.onPress = onPress
+    let font = NSFont.menuFont(ofSize: 0)
+    titleCell.stringValue = title
+    titleCell.font = font
+    titleCell.lineBreakMode = .byTruncatingMiddle
+    keyCell.stringValue = key.uppercased()
+    keyCell.font = font
+    keyCell.alignment = .center
+    // 메뉴 폭은 가장 넓은 항목에 맞춰지고, 이 view 는 그 폭으로 늘어난다.
+    super.init(frame: NSRect(x: 0, y: 0, width: 14 + ceil(titleCell.cellSize.width) + 20 + 43, height: 24))
+    autoresizingMask = [.width]
+    setAccessibilityElement(true)
+    setAccessibilityRole(.menuItem)
+    setAccessibilityLabel(title)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  override var isFlipped: Bool { true }
+
+  override func draw(_ dirtyRect: NSRect) {
+    drawContents(highlighted: enclosingMenuItem?.isHighlighted ?? false)
+  }
+
+  // 강조 여부를 받아 그린다. 미리보기(test.sh --preview)도 이 함수로 두 상태를 그린다.
+  func drawContents(highlighted: Bool) {
+    if highlighted {
+      NSColor.controlAccentColor.setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 7, yRadius: 7).fill()
+    }
+    let shortcutColor: NSColor = highlighted ? .selectedMenuItemTextColor : .tertiaryLabelColor
+    titleCell.textColor = highlighted ? .selectedMenuItemTextColor : .labelColor
+    titleCell.draw(withFrame: NSRect(x: 14, y: 4, width: bounds.width - 14 - 47, height: 16), in: self)
+    let symbol = NSImage(systemSymbolName: "command", accessibilityDescription: nil)?.withSymbolConfiguration(
+      NSImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .small)
+        .applying(NSImage.SymbolConfiguration(paletteColors: [shortcutColor])))
+    if let symbol {
+      let attachment = NSTextAttachment()
+      attachment.image = symbol
+      attachment.bounds = NSRect(x: 0, y: -1, width: 13, height: 12)
+      commandCell.attributedStringValue = NSAttributedString(attachment: attachment)
+      commandCell.alignment = .center
+      commandCell.draw(withFrame: NSRect(x: bounds.width - 43, y: 4, width: 21, height: 16), in: self)
+    }
+    keyCell.textColor = shortcutColor
+    keyCell.draw(withFrame: NSRect(x: bounds.width - 30, y: 4, width: 17, height: 16), in: self)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+    onPress()
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    onPress()
+    return true
+  }
+}
+
 @MainActor
 final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -266,11 +352,14 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   var menuOpen = false
   var readTimer: Timer?
   var renderTimer: Timer?
+  // 메뉴 아래쪽(갱신 주기·새로고침·종료)은 한 번만 만들고, 사용량 줄은 footer 위에서만 다시 채운다.
+  // 열린 메뉴에서 새로고침을 누른 뒤 줄을 다시 채워도 누른 항목은 그대로 남아 마우스 아래 강조가 유지된다.
+  let footer = NSMenuItem.separator()
+  let intervalItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+  let askItem = NSMenuItem(title: "", action: #selector(UsageBar.askInterval), keyEquivalent: "")
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let menu = NSMenu()
-    menu.delegate = self
-    item.menu = menu
+    item.menu = buildMenu()
     if let button = item.button {
       statusView.frame = button.bounds
       statusView.autoresizingMask = [.width, .height]
@@ -289,21 +378,24 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc func refresh() {
     limits = readStore()
     render()
-    guard !codexRefreshing else { return }
-    codexRefreshing = true
-    DispatchQueue.global(qos: .utility).async { [weak self] in
-      let result = readCodex()
-      DispatchQueue.main.async {
-        guard let self else { return }
-        self.codexRefreshing = false
-        switch result {
-        case .success(let fresh): self.codexLimits = fresh; self.codexError = nil
-        case .failure(let error): self.codexError = error
+    if !codexRefreshing {
+      codexRefreshing = true
+      DispatchQueue.global(qos: .utility).async { [weak self] in
+        let result = readCodex()
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.codexRefreshing = false
+          switch result {
+          case .success(let fresh): self.codexLimits = fresh; self.codexError = nil
+          case .failure(let error): self.codexError = error
+          }
+          self.render()
+          if self.menuOpen, let menu = self.item.menu { self.populateMenu(menu) }
         }
-        self.render()
-        if self.menuOpen, let menu = self.item.menu { self.populateMenu(menu) }
       }
     }
+    // 메뉴에서 새로고침을 누르면 메뉴가 열린 채라, 다시 읽은 Claude 값과 Codex 조회 중 표시를 바로 채운다.
+    if menuOpen, let menu = item.menu { populateMenu(menu) }
   }
 
   func schedule() {
@@ -372,53 +464,62 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
   func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
-  func populateMenu(_ menu: NSMenu) {
-    menu.removeAllItems()
-    let now = Date()
-    for (provider, held, isCodex) in [("Claude Code", limits, false), ("Codex", codexLimits, true)] {
-      if isCodex { menu.addItem(.separator()) }
-      let header = NSMenuItem(title: provider, action: nil, keyEquivalent: "")
-      header.isEnabled = false
-      menu.addItem(header)
-      var lines = menuLines(held, now: now, codex: isCodex)
-      if isCodex, let error = codexError {
-        if held == nil { lines = [] }
-        lines.append(MenuLine(text: error.description, indent: 0))
-        if held != nil { lines.append(MenuLine(text: "마지막으로 조회한 값을 표시 중입니다", indent: 1)) }
-      } else if isCodex && codexRefreshing {
-        if held == nil { lines = [] }
-        lines.append(MenuLine(text: "사용량 조회 중…", indent: 0))
-      }
-      for line in lines {
-        let entry = NSMenuItem(title: line.text, action: nil, keyEquivalent: "")
-        entry.indentationLevel = line.indent + 1
-        entry.isEnabled = false
-        menu.addItem(entry)
-      }
-    }
-    menu.addItem(.separator())
-    let current = refreshMinutes()
+  func buildMenu() -> NSMenu {
+    let menu = NSMenu()
+    menu.delegate = self
     let intervals = NSMenu()
     for minutes in MINUTE_CHOICES {
       let choice = NSMenuItem(title: minutesText(minutes), action: #selector(chooseInterval(_:)), keyEquivalent: "")
       choice.target = self
       choice.tag = minutes
-      choice.state = minutes == current ? .on : .off
       intervals.addItem(choice)
     }
     intervals.addItem(.separator())
-    let custom = !MINUTE_CHOICES.contains(current)
-    let ask = NSMenuItem(title: custom ? "직접 입력… (지금 \(minutesText(current)))" : "직접 입력…", action: #selector(askInterval), keyEquivalent: "")
-    ask.target = self
-    ask.state = custom ? .on : .off
-    intervals.addItem(ask)
-    let interval = NSMenuItem(title: "갱신 주기: \(minutesText(current))", action: nil, keyEquivalent: "")
-    interval.submenu = intervals
-    menu.addItem(interval)
+    askItem.target = self
+    intervals.addItem(askItem)
+    intervalItem.submenu = intervals
+    // 마우스로 누르면 메뉴를 연 채로 갱신한다. ⌘R 은 이 항목의 action 으로 동작한다.
     let refreshNow = NSMenuItem(title: "지금 새로고침", action: #selector(refresh), keyEquivalent: "r")
     refreshNow.target = self
-    menu.addItem(refreshNow)
-    menu.addItem(NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    refreshNow.view = StayOpenMenuItemView(title: refreshNow.title, key: refreshNow.keyEquivalent) { [weak self] in self?.refresh() }
+    for entry in [footer, intervalItem, refreshNow,
+                  NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")] {
+      menu.addItem(entry)
+    }
+    return menu
+  }
+
+  func populateMenu(_ menu: NSMenu) {
+    while let first = menu.items.first, first !== footer { menu.removeItem(first) }
+    let now = Date()
+    var index = 0
+    func add(_ entry: NSMenuItem) {
+      menu.insertItem(entry, at: index)
+      index += 1
+    }
+    for (provider, lines) in [
+      ("Claude Code", menuLines(limits, now: now)),
+      ("Codex", codexMenuLines(codexLimits, now: now, error: codexError, refreshing: codexRefreshing)),
+    ] {
+      if index > 0 { add(.separator()) }
+      let header = NSMenuItem(title: provider, action: nil, keyEquivalent: "")
+      header.isEnabled = false
+      add(header)
+      for line in lines {
+        let entry = NSMenuItem(title: line.text, action: nil, keyEquivalent: "")
+        entry.indentationLevel = line.indent + 1
+        entry.isEnabled = false
+        add(entry)
+      }
+    }
+    let current = refreshMinutes()
+    for choice in intervalItem.submenu?.items ?? [] where choice.action == #selector(chooseInterval(_:)) {
+      choice.state = choice.tag == current ? .on : .off
+    }
+    let custom = !MINUTE_CHOICES.contains(current)
+    askItem.title = custom ? "직접 입력… (지금 \(minutesText(current)))" : "직접 입력…"
+    askItem.state = custom ? .on : .off
+    intervalItem.title = "갱신 주기: \(minutesText(current))"
   }
 }
 

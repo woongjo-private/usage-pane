@@ -91,6 +91,17 @@ struct Tests {
     check(barParts(expired, now: later, codex: true)[0].used == nil, "Codex: 리셋 뒤 새 조회 전에는 미확인")
     check(menuLines(weekly, now: now, codex: true).contains { $0.text.contains("계정에서 제공하지 않음") }, "Codex: 없는 창은 메뉴에서 설명")
 
+    // 메뉴를 연 채로 새로고침하므로 조회 중에도 줄 수가 같아야 아래 항목이 밀리지 않는다.
+    for (name, held) in [("값 있음", both), ("값 없음", nil)] as [(String, Limits?)] {
+      let idle = codexMenuLines(held, now: now, error: nil, refreshing: false)
+      let busy = codexMenuLines(held, now: now, error: nil, refreshing: true)
+      check(busy.count == idle.count && busy.last?.text == "사용량 조회 중…", "Codex 조회 중: 줄 수 유지 (\(name))")
+      check(busy.dropLast().map(\.text) == idle.dropLast().map(\.text), "Codex 조회 중: 마지막 줄만 바꾼다 (\(name))")
+    }
+    let failedLines = codexMenuLines(both, now: now, error: .timedOut, refreshing: true)
+    check(failedLines.contains { $0.text == CodexReadError.timedOut.description } && !failedLines.contains { $0.text == "사용량 조회 중…" },
+      "Codex 조회 중: 오류가 있으면 오류를 표시")
+
     // 실제 파이프 통신 검증: 가짜 CLI는 initialize → initialized → account/rateLimits/read만 허용한다.
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("usagebar-tests-\(UUID().uuidString)")
     try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -145,6 +156,27 @@ struct Tests {
           let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
           try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/preview-\(name).png"))
           check(rows.allSatisfy { $0.size().height <= 11 }, "두 줄 22pt 메뉴 막대 높이: \(name)")
+
+          // 메뉴를 닫지 않는 새로고침 항목: 보통·강조 상태를 위아래로 그린다.
+          let item = StayOpenMenuItemView(title: "지금 새로고침", key: "r") {}
+          item.frame.size.width = 200
+          // 셀은 view 의 외관으로 색을 정하므로 시스템 테마가 아니라 미리보기 테마를 준다.
+          item.appearance = NSAppearance(named: appearance)
+          let pair = NSImage(size: NSSize(width: 200, height: 48), flipped: true) { rect in
+            NSColor.windowBackgroundColor.setFill()
+            rect.fill()
+            for (row, highlighted) in [false, true].enumerated() {
+              NSGraphicsContext.saveGraphicsState()
+              let shift = NSAffineTransform()
+              shift.translateX(by: 0, yBy: CGFloat(row) * 24)
+              shift.concat()
+              item.drawContents(highlighted: highlighted)
+              NSGraphicsContext.restoreGraphicsState()
+            }
+            return true
+          }
+          let pairBitmap = NSBitmapImageRep(data: pair.tiffRepresentation!)!
+          try! pairBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/preview-refresh-\(name).png"))
         }
       }
     }
