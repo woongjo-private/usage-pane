@@ -458,11 +458,11 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuIte
       DispatchQueue.main.async {
         guard let self else { return }
         switch result {
-        case .success(true):
+        case .success(.rebuilt):
           self.relaunch()
           return
-        case .success(false):
-          // mod 만 바뀐 경우: 받기만 하고 앱은 그대로 둔다.
+        case .success(.pulled), .success(.alreadyLatest):
+          // mod·README 만 바뀌었거나 그사이 다른 곳에서 이미 올린 경우: 앱은 그대로 둔다.
           self.updateState = .latest
           self.lastUpdateCheck = Date()
           self.repoHead = plan.target
@@ -692,8 +692,9 @@ func runUpdateCommand(apply: Bool) -> Int32 {
   print("[clone] \(clones.map { shortPath($0) }.joined(separator: ", "))")
   if apply {
     switch performUpdate(appRepo: repo, clones: clones, builtCommit: built, progress: { print("  \($0)") }) {
-    case .success(true): print("새 버전을 빌드했습니다 — 앱을 다시 켜세요"); return 0
-    case .success(false): print("앱은 다시 빌드할 필요가 없습니다"); return 0
+    case .success(.rebuilt): print("받고 다시 빌드했습니다 — 앱을 다시 켜세요"); return 0
+    case .success(.pulled): print("받았습니다 — menubar/ 는 바뀌지 않아 앱은 그대로 둡니다 (mod 변경은 새 Claude Code 세션부터)"); return 0
+    case .success(.alreadyLatest): print("최신입니다 — 받을 커밋이 없습니다"); return 0
     case .failure(let failure): print("실패(\(failure.step)): \(failure.reason) — 로그 \(shortPath(UPDATE_LOG))"); return 1
     }
   }

@@ -218,7 +218,7 @@ struct Tests {
     if case .available(let plan) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v1) {
       check(plan.commits.count == 1 && plan.behind == pair && !plan.rebuild, "업데이트 확인: README 변경은 받기만")
     } else { check(false, "업데이트 확인: README 변경 감지") }
-    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .success(false) && ranSteps().isEmpty,
+    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .success(.pulled) && ranSteps().isEmpty,
       "업데이트 적용: README 변경은 빌드 없이 받기만")
     check(g(appClone, "rev-parse", "HEAD") == g(seed, "rev-parse", "HEAD") && g(modClone, "rev-parse", "HEAD") == g(seed, "rev-parse", "HEAD"),
       "업데이트 적용: 두 clone 모두 main 으로")
@@ -228,10 +228,12 @@ struct Tests {
     if case .available(let plan) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v1) {
       check(plan.commits.count == 2 && plan.rebuild, "업데이트 확인: menubar 변경은 다시 빌드, 빌드 커밋 이후 커밋 수")
     } else { check(false, "업데이트 확인: menubar 변경 감지") }
-    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .success(true) && ranSteps() == ["test", "build"],
+    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .success(.rebuilt) && ranSteps() == ["test", "build"],
       "업데이트 적용: 받은 뒤 테스트 → 빌드")
     let v3 = g(appClone, "rev-parse", "HEAD")
     check(checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v3) == .latest, "업데이트 확인: 빌드 뒤 최신")
+    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v3) == .success(.alreadyLatest) && ranSteps() == ["test", "build"],
+      "업데이트 적용: 최신이면 받지도 빌드하지도 않는다")
 
     // 로컬에서 앞서 빌드한 개발 버전은 업데이트로 보지 않는다
     put(appClone, "menubar/UsageBar.swift", "local")

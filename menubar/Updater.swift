@@ -223,13 +223,21 @@ func checkForUpdate(appRepo: URL, clones: [URL], builtCommit: String?) -> Update
 
 // MARK: - 적용
 
-// 성공하면 다시 빌드했는지(앱을 다시 켜야 하는지)를 돌려준다.
+enum UpdateOutcome: Equatable {
+  // 받을 커밋도, 다시 빌드할 것도 없었다
+  case alreadyLatest
+  // 받기만 했다 (menubar/ 가 안 바뀌어 앱은 그대로)
+  case pulled
+  // 받고 다시 빌드했다 — 앱을 다시 켜야 한다
+  case rebuilt
+}
+
 func performUpdate(appRepo: URL, clones: [URL], builtCommit: String?,
-                   progress: (String) -> Void = { _ in }) -> Result<Bool, UpdateFailure> {
+                   progress: (String) -> Void = { _ in }) -> Result<UpdateOutcome, UpdateFailure> {
   progress("새 버전 확인 중…")
   let plan: UpdatePlan
   switch checkForUpdate(appRepo: appRepo, clones: clones, builtCommit: builtCommit) {
-  case .latest: return .success(false)
+  case .latest: return .success(.alreadyLatest)
   case .blocked(let reason), .failed(let reason): return .failure(UpdateFailure(step: "확인", reason: reason))
   case .available(let p): plan = p
   }
@@ -241,7 +249,7 @@ func performUpdate(appRepo: URL, clones: [URL], builtCommit: String?,
     appendUpdateLog("merge \(clone.path): \(merged.output)")
     if !merged.ok { return .failure(UpdateFailure(step: "받기", reason: "\(shortPath(clone)) fast-forward 실패")) }
   }
-  guard plan.rebuild else { return .success(false) }
+  guard plan.rebuild else { return .success(.pulled) }
 
   // 받은 코드의 test.sh·build.sh 를 쓴다. 테스트가 깨지면 빌드하지 않아 지금 앱이 그대로 남는다.
   // build.sh 는 새 앱을 다 만든 뒤에 바꿔 넣으므로 빌드가 실패해도 지금 앱은 남는다.
@@ -252,7 +260,7 @@ func performUpdate(appRepo: URL, clones: [URL], builtCommit: String?,
     if !result.ok { return .failure(UpdateFailure(step: step, reason: result.timedOut ? "\(step) 시간 초과" : "\(step) 실패")) }
   }
   appendUpdateLog("업데이트 끝 → \(plan.target.prefix(7))")
-  return .success(true)
+  return .success(.rebuilt)
 }
 
 struct UpdateFailure: Error, Equatable {
