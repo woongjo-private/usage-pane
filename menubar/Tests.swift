@@ -129,7 +129,7 @@ struct Tests {
     // 실제 파이프 통신 검증: 가짜 CLI는 initialize → initialized → account/rateLimits/read만 허용한다.
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("usagebar-tests-\(UUID().uuidString)")
     try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
+    // 끝의 exit() 는 defer 를 건너뛰므로 exit 직전에 지운다. 업데이트마다 test.sh 가 돌아 남으면 쌓인다.
     func server(_ name: String, _ script: String) -> URL {
       let url = directory.appendingPathComponent(name)
       try! ("#!/bin/sh\n" + script).write(to: url, atomically: true, encoding: .utf8)
@@ -348,6 +348,7 @@ struct Tests {
       }
     }
 
+    try? FileManager.default.removeItem(at: directory)
     print(failed == 0 ? "모두 통과" : "\(failed)개 실패")
     exit(failed == 0 ? 0 : 1)
   }
