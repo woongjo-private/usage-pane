@@ -342,7 +342,7 @@ final class StayOpenMenuItemView: NSView {
 }
 
 @MainActor
-final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   let statusView = UsageStatusView()
   var limits: Limits?
@@ -357,6 +357,14 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let footer = NSMenuItem.separator()
   let intervalItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
   let askItem = NSMenuItem(title: "", action: #selector(UsageBar.askInterval), keyEquivalent: "")
+  // 업데이트: 새 커밋이 감지됐을 때만 눌린다. 앱이 선 저장소(<repo>/menubar/build/UsageBar.app)가 없으면 확인하지 않는다.
+  let updateItem = NSMenuItem(title: "", action: #selector(UsageBar.installUpdate), keyEquivalent: "")
+  let appRepo = repoRoot(ofApp: Bundle.main.bundleURL).flatMap { isGitRepo($0) ? $0 : nil }
+  let builtCommit = Bundle.main.object(forInfoDictionaryKey: COMMIT_KEY) as? String
+  var repoHead: String?
+  var updateState: UpdateState = .unknown
+  var lastUpdateCheck: Date?
+  var updateTimer: Timer?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     item.menu = buildMenu()
@@ -373,6 +381,129 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 잠자기에서 깨면 그동안 바뀐 값을 바로 가져온다.
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(refresh), name: NSWorkspace.didWakeNotification, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(checkUpdateAfterWake), name: NSWorkspace.didWakeNotification, object: nil)
+    checkUpdate()
+    updateTimer = Timer.scheduledTimer(withTimeInterval: UPDATE_CHECK_INTERVAL, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkUpdate() }
+    }
+  }
+
+  // MARK: 업데이트
+
+  // fetch 와 비교는 백그라운드에서 한다. 확인·설치 중에는 겹쳐 돌리지 않는다.
+  func checkUpdate() {
+    guard let repo = appRepo else {
+      updateState = .unavailable("저장소 밖에서 실행 중이라 업데이트할 수 없습니다")
+      refreshUpdateItem()
+      return
+    }
+    switch updateState {
+    case .checking, .applying: return
+    default: break
+    }
+    let previous = updateState
+    updateState = .checking
+    lastUpdateCheck = Date()
+    refreshUpdateItem()
+    let built = builtCommit
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let clones = updateClones(appRepo: repo, settingsFile: CLAUDE_SETTINGS, home: HOME_PATH)
+      let result = checkForUpdate(appRepo: repo, clones: clones, builtCommit: built)
+      let head = gitLine(["rev-parse", "HEAD"], in: repo)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.repoHead = head
+        switch result {
+        case .latest: self.updateState = .latest
+        case .available(let plan):
+          // 실패한 업데이트가 남아 있으면 실패 이유를 계속 보여 준다.
+          if case .applyFailed(_, let reason) = previous { self.updateState = .applyFailed(plan: plan, reason: reason) }
+          else { self.updateState = .available(plan) }
+        case .blocked(let reason), .failed(let reason): self.updateState = .unavailable(reason)
+        }
+        self.refreshUpdateItem()
+      }
+    }
+  }
+
+  // 메뉴를 열거나 잠자기에서 깼을 때: 마지막 확인이 오래됐거나 확인하지 못한 상태면 다시 확인한다.
+  func checkUpdateIfStale() {
+    if case .unavailable = updateState { checkUpdate(); return }
+    if let last = lastUpdateCheck, Date().timeIntervalSince(last) < UPDATE_RECHECK_ON_OPEN { return }
+    checkUpdate()
+  }
+
+  @objc func checkUpdateAfterWake() { checkUpdateIfStale() }
+
+  @objc func installUpdate() {
+    let plan: UpdatePlan
+    switch updateState {
+    case .available(let p), .applyFailed(let p, _): plan = p
+    default: return
+    }
+    guard let repo = appRepo else { return }
+    updateState = .applying("받는 중…")
+    refreshUpdateItem()
+    let built = builtCommit
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let clones = updateClones(appRepo: repo, settingsFile: CLAUDE_SETTINGS, home: HOME_PATH)
+      let result = performUpdate(appRepo: repo, clones: clones, builtCommit: built) { step in
+        DispatchQueue.main.async {
+          guard let self, case .applying = self.updateState else { return }
+          self.updateState = .applying(step)
+          self.refreshUpdateItem()
+        }
+      }
+      DispatchQueue.main.async {
+        guard let self else { return }
+        switch result {
+        case .success(true):
+          self.relaunch()
+          return
+        case .success(false):
+          // mod 만 바뀐 경우: 받기만 하고 앱은 그대로 둔다.
+          self.updateState = .latest
+          self.lastUpdateCheck = Date()
+          self.repoHead = plan.target
+        case .failure(let failure):
+          appendUpdateLog("업데이트 실패(\(failure.step)): \(failure.reason)")
+          self.updateState = .applyFailed(plan: plan, reason: failure.reason)
+        }
+        self.refreshUpdateItem()
+      }
+    }
+  }
+
+  // 새로 빌드한 앱으로 바꾼다. 같은 번들 ID 가 떠 있으면 open 이 새로 켜지 않으므로 이 프로세스가 끝난 뒤에 연다.
+  func relaunch() {
+    let args = waitThenRun(pid: getpid(), command: ["/usr/bin/open", "-n", Bundle.main.bundleURL.path])
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: args[0])
+    process.arguments = Array(args.dropFirst())
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    do { try process.run() } catch {
+      appendUpdateLog("다시 켜기 실패: \(error.localizedDescription)")
+      updateState = .unavailable("새 버전을 설치했습니다 — 종료 후 다시 켜세요")
+      refreshUpdateItem()
+      return
+    }
+    appendUpdateLog("새 버전으로 다시 켭니다")
+    NSApp.terminate(nil)
+  }
+
+  func refreshUpdateItem() {
+    let text = updateItemText(updateState, version: repoHead ?? builtCommit)
+    updateItem.title = text.title
+    updateItem.toolTip = updateItemToolTip(updateState)
+    // 메뉴는 항목을 자동으로 켜고 끄므로(autoenablesItems) validateMenuItem 이 이 값을 쓴다.
+    updateItem.isEnabled = text.enabled
+  }
+
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    menuItem === updateItem ? updateItemText(updateState, version: nil).enabled : true
   }
 
   @objc func refresh() {
@@ -458,6 +589,7 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // 메뉴를 열 때마다 저장값을 다시 읽고 남은 시간을 새로 계산한다.
   func menuNeedsUpdate(_ menu: NSMenu) {
     refresh()
+    checkUpdateIfStale()
     populateMenu(menu)
   }
 
@@ -482,7 +614,8 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let refreshNow = NSMenuItem(title: "지금 새로고침", action: #selector(refresh), keyEquivalent: "r")
     refreshNow.target = self
     refreshNow.view = StayOpenMenuItemView(title: refreshNow.title, key: refreshNow.keyEquivalent) { [weak self] in self?.refresh() }
-    for entry in [footer, intervalItem, refreshNow,
+    updateItem.target = self
+    for entry in [footer, intervalItem, refreshNow, updateItem,
                   NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")] {
       menu.addItem(entry)
     }
@@ -520,6 +653,7 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     askItem.title = custom ? "직접 입력… (지금 \(minutesText(current)))" : "직접 입력…"
     askItem.state = custom ? .on : .off
     intervalItem.title = "갱신 주기: \(minutesText(current))"
+    refreshUpdateItem()
   }
 }
 
@@ -546,11 +680,41 @@ func printOnce() {
   print("[갱신 주기] \(minutesText(refreshMinutes()))")
 }
 
+// --check-update: 새 커밋을 확인만 한다. --update: 메뉴의 업데이트와 같이 받고 테스트·빌드한다(앱은 다시 켜지 않는다).
+func runUpdateCommand(apply: Bool) -> Int32 {
+  guard let repo = repoRoot(ofApp: Bundle.main.bundleURL), isGitRepo(repo) else {
+    print("저장소 밖에서 실행 중입니다: \(Bundle.main.bundleURL.path)")
+    return 1
+  }
+  let built = Bundle.main.object(forInfoDictionaryKey: COMMIT_KEY) as? String
+  let clones = updateClones(appRepo: repo, settingsFile: CLAUDE_SETTINGS, home: HOME_PATH)
+  print("[빌드 커밋] \(built ?? "없음")")
+  print("[clone] \(clones.map { shortPath($0) }.joined(separator: ", "))")
+  if apply {
+    switch performUpdate(appRepo: repo, clones: clones, builtCommit: built, progress: { print("  \($0)") }) {
+    case .success(true): print("새 버전을 빌드했습니다 — 앱을 다시 켜세요"); return 0
+    case .success(false): print("앱은 다시 빌드할 필요가 없습니다"); return 0
+    case .failure(let failure): print("실패(\(failure.step)): \(failure.reason) — 로그 \(shortPath(UPDATE_LOG))"); return 1
+    }
+  }
+  switch checkForUpdate(appRepo: repo, clones: clones, builtCommit: built) {
+  case .latest: print("최신입니다")
+  case .available(let plan):
+    print("새 커밋 \(plan.commits.count)개 · 받을 clone \(plan.behind.map { shortPath($0) }) · 다시 빌드 \(plan.rebuild ? "함" : "안 함")")
+    for line in plan.commits { print("  \(line)") }
+  case .blocked(let reason): print("업데이트 불가: \(reason)")
+  case .failed(let reason): print(reason); return 1
+  }
+  return 0
+}
+
 // test.sh 는 Tests.swift 의 @main 으로 빌드한다.
 #if !USAGEBAR_TESTS
 @main
 struct Main {
   static func main() {
+    if CommandLine.arguments.contains("--check-update") { exit(runUpdateCommand(apply: false)) }
+    if CommandLine.arguments.contains("--update") { exit(runUpdateCommand(apply: true)) }
     if CommandLine.arguments.contains("--once") {
       printOnce()
       return

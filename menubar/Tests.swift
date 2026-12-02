@@ -140,6 +140,147 @@ struct Tests {
     if case .failure(.cliNotFound) = readCodex(executable: nil) { check(true, "Codex CLI 없는 환경") }
     else { check(false, "Codex CLI 없는 환경") }
 
+    // 업데이트 — 경로·설정·메뉴 글자
+    check(repoRoot(ofApp: URL(fileURLWithPath: "/r/usage-pane/menubar/build/UsageBar.app"))?.path == "/r/usage-pane", "업데이트: 앱 위치로 저장소 찾기")
+    check(repoRoot(ofApp: URL(fileURLWithPath: "/Applications/UsageBar.app")) == nil, "업데이트: 저장소 밖에 둔 앱은 업데이트하지 않는다")
+    check(pluginDirs(settings: json(#"{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"~/.claude/mods/usage-pane"}}"#), home: "/Users/u") == ["/Users/u/.claude/mods/usage-pane"],
+      "업데이트: mod 경로의 ~ 를 펼친다")
+    check(pluginDirs(settings: json(#"{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"/a:/b"}}"#), home: "/h") == ["/a", "/b"], "업데이트: mod 경로 여러 개")
+    check(pluginDirs(settings: json(#"{"env":{}}"#), home: "/h").isEmpty, "업데이트: mod 경로가 없으면 앱 저장소만")
+    check(sameRemote("https://github.com/woongjo-private/usage-pane.git", "https://github.com/woongjo-private/usage-pane/"), "업데이트: 원격 주소의 .git·끝 / 무시")
+    check(!sameRemote("https://github.com/a/b.git", "https://github.com/a/c.git") && !sameRemote("", ""), "업데이트: 다른 원격은 함께 올리지 않는다")
+    let samplePlan = UpdatePlan(commits: ["def5678 b", "abc1234 a"], behind: [], rebuild: true, target: "def5678")
+    let latestText = updateItemText(.latest, version: "6fbcf85abcdef")
+    check(latestText.title == "버전 6fbcf85 · 최신" && !latestText.enabled, "업데이트 메뉴: 최신이면 버전만, 눌리지 않는다")
+    let availableText = updateItemText(.available(samplePlan), version: "6fbcf85")
+    check(availableText.title == "업데이트 설치 — 새 커밋 2개" && availableText.enabled, "업데이트 메뉴: 새 커밋이 있으면 눌린다")
+    for state in [UpdateState.unknown, .checking, .unavailable("x"), .applying("빌드 중…")] {
+      check(!updateItemText(state, version: nil).enabled, "업데이트 메뉴: 새 버전이 감지되지 않으면 눌리지 않는다 (\(state))")
+    }
+    check(updateItemText(.applyFailed(plan: samplePlan, reason: "테스트 실패"), version: nil).enabled, "업데이트 메뉴: 실패해도 받을 커밋이 남으면 다시 누를 수 있다")
+
+    // 업데이트 — 임시 원격과 clone 두 개(앱·mod)로 실제 git 을 돌린다
+    UPDATE_LOG = directory.appendingPathComponent("update.log")
+    @discardableResult
+    func g(_ dir: URL, _ args: String...) -> String {
+      let r = git(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"] + args, in: dir)
+      if !r.ok { print("     git \(args.joined(separator: " ")) 실패: \(r.output)") }
+      return r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func put(_ dir: URL, _ path: String, _ text: String) {
+      let url = dir.appendingPathComponent(path)
+      try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try! text.write(to: url, atomically: true, encoding: .utf8)
+    }
+    let ran = directory.appendingPathComponent("ran")
+    func ranSteps() -> [String] {
+      ((try? String(contentsOf: ran, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+    let origin = directory.appendingPathComponent("origin.git")
+    let seed = directory.appendingPathComponent("seed")
+    g(directory, "init", "-q", "--bare", "-b", "main", origin.path)
+    g(directory, "init", "-q", "-b", "main", seed.path)
+    g(seed, "remote", "add", "origin", origin.path)
+    func push(_ path: String, _ text: String, _ message: String) {
+      put(seed, path, text)
+      g(seed, "add", path)
+      g(seed, "commit", "-q", "-m", message)
+      g(seed, "push", "-q", "origin", "main")
+    }
+    // 가짜 test.sh·build.sh 는 실행된 단계를 ran 에 적는다.
+    put(seed, "menubar/build.sh", "echo build >> '\(ran.path)'\n")
+    g(seed, "add", "menubar/build.sh")
+    push("menubar/test.sh", "echo test >> '\(ran.path)'\n", "v1")
+    let appClone = directory.appendingPathComponent("app")
+    let modClone = directory.appendingPathComponent("mod")
+    g(directory, "clone", "-q", origin.path, appClone.path)
+    g(directory, "clone", "-q", origin.path, modClone.path)
+    let v1 = g(appClone, "rev-parse", "HEAD")
+    let pair = [appClone, modClone]
+
+    // settings.json 의 mod 경로 중 같은 원격만 함께 올린다
+    let other = directory.appendingPathComponent("other")
+    g(directory, "init", "-q", "-b", "main", other.path)
+    g(other, "remote", "add", "origin", "https://example.invalid/other.git")
+    let settingsFile = directory.appendingPathComponent("settings.json")
+    put(directory, "settings.json", #"{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"\#(modClone.path):\#(other.path):\#(appClone.path)"}}"#)
+    check(updateClones(appRepo: appClone, settingsFile: settingsFile, home: "/h").map(\.path) == pair.map(\.standardizedFileURL.path),
+      "업데이트: 앱 저장소 + 같은 원격의 mod clone")
+
+    check(checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .latest, "업데이트 확인: 새 커밋이 없으면 최신")
+    if case .available(let plan) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: nil) {
+      check(plan.rebuild && plan.behind.isEmpty, "업데이트 확인: 빌드 커밋을 모르면 다시 빌드")
+    } else { check(false, "업데이트 확인: 빌드 커밋을 모르면 다시 빌드") }
+
+    // README 만 바뀌면 받기만 하고 빌드하지 않는다. 받지 않은 파일(untracked)은 막지 않는다.
+    put(modClone, "tsconfig.json", "{}")
+    push("README.md", "v2", "v2 README")
+    if case .available(let plan) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v1) {
+      check(plan.commits.count == 1 && plan.behind == pair && !plan.rebuild, "업데이트 확인: README 변경은 받기만")
+    } else { check(false, "업데이트 확인: README 변경 감지") }
+    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .success(false) && ranSteps().isEmpty,
+      "업데이트 적용: README 변경은 빌드 없이 받기만")
+    check(g(appClone, "rev-parse", "HEAD") == g(seed, "rev-parse", "HEAD") && g(modClone, "rev-parse", "HEAD") == g(seed, "rev-parse", "HEAD"),
+      "업데이트 적용: 두 clone 모두 main 으로")
+
+    // menubar/ 가 바뀌면 빌드한 커밋부터 센다
+    push("menubar/UsageBar.swift", "v3", "v3 menubar")
+    if case .available(let plan) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v1) {
+      check(plan.commits.count == 2 && plan.rebuild, "업데이트 확인: menubar 변경은 다시 빌드, 빌드 커밋 이후 커밋 수")
+    } else { check(false, "업데이트 확인: menubar 변경 감지") }
+    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v1) == .success(true) && ranSteps() == ["test", "build"],
+      "업데이트 적용: 받은 뒤 테스트 → 빌드")
+    let v3 = g(appClone, "rev-parse", "HEAD")
+    check(checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v3) == .latest, "업데이트 확인: 빌드 뒤 최신")
+
+    // 로컬에서 앞서 빌드한 개발 버전은 업데이트로 보지 않는다
+    put(appClone, "menubar/UsageBar.swift", "local")
+    g(appClone, "commit", "-q", "-am", "local")
+    check(checkForUpdate(appRepo: appClone, clones: pair, builtCommit: g(appClone, "rev-parse", "HEAD")) == .latest,
+      "업데이트 확인: main 보다 앞선 로컬 빌드는 최신")
+    g(appClone, "reset", "-q", "--hard", "origin/main")
+
+    // 막히는 경우: 커밋 안 한 변경, main 이 아닌 브랜치
+    push("README.md", "v4", "v4 README")
+    put(modClone, "README.md", "dirty")
+    if case .blocked(let reason) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v3) {
+      check(reason.contains("커밋 안 한 변경"), "업데이트 확인: 커밋 안 한 변경이 있으면 막는다")
+    } else { check(false, "업데이트 확인: 커밋 안 한 변경이 있으면 막는다") }
+    g(modClone, "checkout", "-q", "--", "README.md")
+    g(modClone, "checkout", "-q", "-b", "work")
+    if case .blocked(let reason) = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v3) {
+      check(reason.contains("main 브랜치가 아닙니다"), "업데이트 확인: main 이 아니면 막는다")
+    } else { check(false, "업데이트 확인: main 이 아니면 막는다") }
+    g(modClone, "checkout", "-q", "main")
+
+    // 테스트가 깨지면 빌드하지 않는다
+    try? FileManager.default.removeItem(at: ran)
+    push("menubar/test.sh", "echo test >> '\(ran.path)'\nexit 1\n", "v5 broken test")
+    check(performUpdate(appRepo: appClone, clones: pair, builtCommit: v3) == .failure(UpdateFailure(step: "테스트", reason: "테스트 실패")) && ranSteps() == ["test"],
+      "업데이트 적용: 테스트 실패면 빌드하지 않는다")
+
+    // 원격에 닿지 않으면 확인 실패
+    g(modClone, "remote", "set-url", "origin", directory.appendingPathComponent("missing.git").path)
+    if case .failed = checkForUpdate(appRepo: appClone, clones: pair, builtCommit: v3) { check(true, "업데이트 확인: 원격에 닿지 않으면 실패") }
+    else { check(false, "업데이트 확인: 원격에 닿지 않으면 실패") }
+
+    // 다시 켜기: 앞 프로세스가 끝난 뒤에만 명령을 실행한다
+    let sleeper = Process()
+    sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    sleeper.arguments = ["0.6"]
+    try! sleeper.run()
+    let marker = directory.appendingPathComponent("relaunched")
+    let relaunchArgs = waitThenRun(pid: sleeper.processIdentifier, command: ["/usr/bin/touch", marker.path])
+    let waiter = Process()
+    waiter.executableURL = URL(fileURLWithPath: relaunchArgs[0])
+    waiter.arguments = Array(relaunchArgs.dropFirst())
+    try! waiter.run()
+    usleep(300_000)
+    check(!FileManager.default.fileExists(atPath: marker.path), "다시 켜기: 앞 프로세스가 살아 있으면 기다린다")
+    sleeper.waitUntilExit()
+    waiter.waitUntilExit()
+    check(FileManager.default.fileExists(atPath: marker.path), "다시 켜기: 앞 프로세스가 끝나면 실행한다")
+
     if CommandLine.arguments.contains("--preview") {
       _ = NSApplication.shared
       for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {

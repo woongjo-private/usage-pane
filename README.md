@@ -66,7 +66,7 @@ open menubar/build/UsageBar.app
 - Codex 조회 실패 시 이전 값을 그대로 두고 `!`를 붙인다. 오류 내용은 메뉴에서 확인한다.
 - 계정에서 제공하지 않는 창이나 아직 확인하지 못한 값은 `—`로 표시한다. 예를 들어 Codex가 주간 한도만 제공하면 `5시간 — · 주간 4%`가 정상이다.
 - `UsageBar --once` 는 메뉴 막대 없이 한 번 읽어 메뉴 막대 글자와 메뉴 내용을 출력한다.
-- `./menubar/test.sh` 는 저장값·글자·주기·Codex 창 구분과 가짜 CLI를 이용한 초기화/조회/오류/시간 초과를 확인한다. `--preview`를 붙이면 두 줄과 "지금 새로고침" 항목(보통·강조)의 밝은/어두운 테마 미리보기도 `menubar/build/`에 저장한다.
+- `./menubar/test.sh` 는 저장값·글자·주기·Codex 창 구분과 가짜 CLI를 이용한 초기화/조회/오류/시간 초과, 임시 원격·clone 으로 업데이트 확인·적용을 확인한다. `--preview`를 붙이면 두 줄과 "지금 새로고침" 항목(보통·강조)의 밝은/어두운 테마 미리보기도 `menubar/build/`에 저장한다.
 
 ### 갱신 주기
 
@@ -76,6 +76,19 @@ open menubar/build/UsageBar.app
   - 일반 메뉴 항목은 누르면 메뉴가 닫혀서 이 항목만 직접 그린다. 모양은 macOS 27.2 의 일반 항목에서 잰 치수(줄 24pt, 강조 모서리 7pt 등)를 따른다.
 - 셸에서는 `defaults write io.github.woongjo-private.usage-bar refreshMinutes -int <분>` 으로 주고 앱을 다시 켠다.
 - Claude는 저장 파일을 다시 읽고, Codex는 백그라운드에서 사용량만 조회한다. Codex 조회가 늦거나 실패해도 메뉴 막대와 Claude 표시는 계속 동작한다.
+
+### 업데이트
+
+여러 기기에 clone 해서 쓰므로, 한 기기에서 main 에 푸시한 변경을 다른 기기는 메뉴에서 받는다.
+
+- 메뉴 아래쪽 항목이 평소엔 `버전 6fbcf85 · 최신` 으로 눌리지 않는다. main 에 새 커밋이 감지되면 `업데이트 설치 — 새 커밋 N개` 로 바뀌어 눌린다. 마우스를 올리면 받을 커밋 제목이 보인다.
+- 자동으로 적용하지 않는다. 누르면 받아서(fast-forward) `menubar/test.sh` → `menubar/build.sh` 를 돌리고 앱을 다시 켠다. `menubar/` 가 바뀌지 않은 커밋(README·mod)은 받기만 하고 앱은 그대로 둔다. mod 변경은 새 Claude Code 세션부터 반영된다.
+- 확인은 앱을 켤 때, 1시간마다, 메뉴를 열 때(마지막 확인이 5분 넘었을 때), 잠자기에서 깰 때 한다. `git fetch` 만 해서 작업 트리는 건드리지 않는다.
+- 함께 올리는 clone: 앱이 선 저장소(`<repo>/menubar/build/UsageBar.app`)와, `~/.claude/settings.json` 의 `env.CLAUDE_CODE_PLUGIN_DIRS` 경로 중 원격이 같은 clone(mod). 앱을 저장소 밖으로 복사해 쓰면 업데이트하지 않는다.
+- 새 커밋을 판단하는 기준은 앱을 빌드한 커밋이다. `build.sh` 가 앱 Info.plist 의 `UsageBarCommit` 에 남긴다. main 보다 앞선 로컬 빌드는 업데이트로 보지 않는다.
+- 받을 clone 이 main 이 아니거나, 커밋 안 한 변경(추적 중인 파일)·푸시 안 한 커밋이 있으면 받지 않고 그 이유를 메뉴에 보인다. untracked 파일은 막지 않는다.
+- 테스트가 깨지면 빌드하지 않는다. `build.sh` 는 새 앱을 `build/UsageBar.next.app` 에 다 만든 뒤 바꿔 넣으므로 빌드가 실패해도 지금 앱이 남는다. 실패하면 `업데이트 다시 시도 — <이유>` 로 남고 다시 누를 수 있다. 로그는 `~/Library/Logs/UsageBar-update.log`.
+- 셸에서는 `UsageBar --check-update` 로 확인만, `UsageBar --update` 로 받기·테스트·빌드까지 한다(앱은 다시 켜지 않는다).
 
 ### Claude 수치 출처
 
