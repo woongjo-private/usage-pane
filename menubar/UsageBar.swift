@@ -86,52 +86,6 @@ func readStore() -> Limits? {
   return best
 }
 
-// MARK: - 플랜
-
-// Claude Code 가 ~/.claude.json 의 oauthAccount 에 남기는 계정 정보에서 플랜 필드만 읽는다(토큰은 이 파일에 없다).
-let CLAUDE_CONFIG = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")
-let CLAUDE_PLAN_NAMES = ["pro": "Pro", "max": "Max", "team": "Team", "enterprise": "Enterprise"]
-
-// organizationType(claude_team 등)과 userRateLimitTier(default_claude_max_5x 등)로 이름을 만든다.
-// 2026-12-02 실제 값: Team 좌석 = claude_team + default_claude_max_5x → "Team (Max 5x)". 모르는 값은 원래 값을 그대로 보인다.
-func claudePlanLabel(_ account: [String: Any]) -> String? {
-  let org = (account["organizationType"] as? String).flatMap { value -> String? in
-    let name = value.hasPrefix("claude_") ? String(value.dropFirst("claude_".count)) : value
-    return name.isEmpty ? nil : name
-  }
-  let tier = (account["userRateLimitTier"] as? String).flatMap { value -> String? in
-    guard let r = value.range(of: "claude_max_"), r.upperBound < value.endIndex else { return nil }
-    return "Max \(value[r.upperBound...])"
-  }
-  switch (org, tier) {
-  case ("max"?, let tier?): return tier
-  case (let org?, let tier?): return "\(CLAUDE_PLAN_NAMES[org] ?? org) (\(tier))"
-  case (let org?, nil): return CLAUDE_PLAN_NAMES[org] ?? org
-  case (nil, let tier?): return tier
-  case (nil, nil): return nil
-  }
-}
-
-func readClaudePlan() -> String? {
-  guard let data = FileManager.default.contents(atPath: CLAUDE_CONFIG.path),
-        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-        let account = obj["oauthAccount"] as? [String: Any] else { return nil }
-  return claudePlanLabel(account)
-}
-
-// 2026-12-02 실제 값: "prolite". 모르는 값은 원래 값을 그대로 보인다.
-let CODEX_PLAN_NAMES = ["free": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "Pro Lite",
-                        "team": "Team", "business": "Business", "enterprise": "Enterprise", "edu": "Edu"]
-
-func codexPlanLabel(_ planType: String?) -> String? {
-  guard let plan = planType, !plan.isEmpty, plan != "unknown" else { return nil }
-  return CODEX_PLAN_NAMES[plan] ?? plan
-}
-
-func providerTitle(_ provider: String, plan: String?) -> String {
-  plan.map { "\(provider) · \($0)" } ?? provider
-}
-
 // 저장값이 없거나(0) 범위를 벗어나면 기본값·경계값으로 맞춘다.
 func clampMinutes(_ saved: Int) -> Int {
   saved > 0 ? min(MAX_MINUTES, max(MIN_MINUTES, saved)) : DEFAULT_MINUTES
@@ -687,7 +641,7 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuIte
     }
     for (provider, lines) in [
       (providerTitle("Claude Code", plan: readClaudePlan()), menuLines(limits, now: now)),
-      (providerTitle("Codex", plan: codexPlanLabel(codexLimits?.plan)),
+      (providerTitle("Codex", plan: codexPlan(codexLimits?.plan)),
        codexMenuLines(codexLimits, now: now, error: codexError, refreshing: codexRefreshing)),
     ] {
       if index > 0 { add(.separator()) }
@@ -726,7 +680,7 @@ func printOnce() {
   for line in menuLines(limits, now: now) {
     print(String(repeating: "  ", count: line.indent + 1) + line.text)
   }
-  print("[\(providerTitle("Codex", plan: codexPlanLabel(codexLimits?.plan)))]")
+  print("[\(providerTitle("Codex", plan: codexPlan(codexLimits?.plan)))]")
   if case .failure(let error) = codex { print("  \(error.description)") }
   else {
     for line in menuLines(codexLimits, now: now, codex: true) {

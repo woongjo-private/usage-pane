@@ -64,12 +64,13 @@ open menubar/build/UsageBar.app
 - 메뉴를 열면 Claude Code와 Codex 각각의 사용 %·리셋 시각·측정 시각이 보인다. 70% 이상은 주황, 90% 이상은 빨강이다.
 - 측정한 지 오래된 값도 흐리게 그리지 않는다. 15분이 지나면 흐리게 그렸는데, 채팅만 쓰는 동안 고장처럼 보여 뺐다(2026-11-02). 측정 시각은 메뉴에서 확인한다.
 - Codex 조회 실패 시 이전 값을 그대로 두고 `!`를 붙인다. 오류 내용은 메뉴에서 확인한다.
-- 플랜에 없는 창이나 아직 확인하지 못한 값은 `—`로 표시한다. 예를 들어 Codex Pro Lite 처럼 주간 한도만 있는 플랜이면 메뉴 막대는 `5시간 — · 주간 4%`, 메뉴는 `5시간 한도 없음 — 이 플랜은 주간 한도만 있습니다` 가 정상이다.
+- 플랜에 없는 창이나 아직 확인하지 못한 값은 `—`로 표시한다. 예를 들어 Codex Pro 100 처럼 주간 한도만 있는 플랜이면 메뉴 막대는 `5시간 — · 주간 4%`, 메뉴는 `5시간 한도 없음 — 이 플랜은 주간 한도만 있습니다` 가 정상이다.
   - 전에는 메뉴에 `— (계정에서 제공하지 않음)` 으로 적었는데 플랜에 따라 원래 없는 창이라 어색해 바꿨다(2026-12-02).
-- 메뉴의 Claude Code·Codex 제목 옆에 쓰는 플랜을 붙인다(예: `Claude Code · Team (Max 5x)`, `Codex · Pro Lite`).
-  - Claude: Claude Code 가 `~/.claude.json` 의 `oauthAccount` 에 남기는 `organizationType`·`userRateLimitTier` 를 읽는다. 토큰은 이 파일에 없다.
-  - Codex: 사용량 조회 응답(`account/rateLimits/read`)의 `planType` 을 쓴다. 따로 호출하지 않는다.
-  - 모르는 값은 원래 값 그대로 보인다. 가격은 어느 응답에도 없어 표시하지 않는다.
+- 메뉴의 Claude Code·Codex 제목 옆에 쓰는 플랜과 정가를 붙인다(예: `Claude Code · Team Premium · 월 $125 (연간 결제 시 $100)`, `Codex · Pro 100 · 월 ₩159,000`).
+  - Claude: Claude Code 가 `~/.claude.json` 의 `oauthAccount` 에 남기는 `organizationType`·`seatTier`·`userRateLimitTier` 를 읽는다. 토큰은 이 파일에 없다. 좌석 종류(`team_tier_1` = Premium 등)는 Claude Code 가 쓰는 표를 옮겼다.
+  - Codex: 사용량 조회 응답(`account/rateLimits/read`)의 `planType` 을 쓴다. 따로 호출하지 않는다. `prolite`·`pro`·`promax` = Pro 100·200·500 은 Codex CLI 의 표시 이름 표에서 확인했다.
+  - **가격은 어느 응답에도 없어 공식 페이지를 보고 `menubar/Plans.swift` 에 손으로 적었다(2026-12-02, 한국에서 본 금액).** 가격이 바뀌면 그 파일만 고친다. 페이지에 금액이 없는 플랜(Codex Pro 200·500)과 모르는 값은 이름만 보인다.
+  - 처음엔 `Team (Max 5x)`·`Pro Lite` 로 적었다가, 좌석 종류와 Pro 등급을 프로그램 안의 표로 확인해 바꿨다(같은 날).
 - `UsageBar --once` 는 메뉴 막대 없이 한 번 읽어 메뉴 막대 글자와 메뉴 내용을 출력한다.
 - `./menubar/test.sh` 는 저장값·글자·주기·Codex 창 구분과 가짜 CLI를 이용한 초기화/조회/오류/시간 초과, 임시 원격·clone 으로 업데이트 확인·적용을 확인한다. `--preview`를 붙이면 두 줄과 "지금 새로고침" 항목(보통·강조)의 밝은/어두운 테마 미리보기도 `menubar/build/`에 저장한다.
 

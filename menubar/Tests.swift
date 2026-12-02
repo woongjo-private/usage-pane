@@ -93,15 +93,23 @@ struct Tests {
     let emptyCodex = Limits(windows: [], measuredAt: now)
     check(menuLines(emptyCodex, now: now, codex: true).first?.text == "5시간·주간 한도 정보가 없습니다", "Codex: 창이 하나도 없으면 정보 없음")
 
-    // 플랜 (2026-12-02 실제 값: Claude Team 좌석, Codex prolite)
-    check(claudePlanLabel(["organizationType": "claude_team", "userRateLimitTier": "default_claude_max_5x", "seatTier": "team_tier_1"]) == "Team (Max 5x)",
-      "플랜: Claude Team 좌석과 사용 한도 등급")
-    check(claudePlanLabel(["organizationType": "claude_max", "userRateLimitTier": "default_claude_max_20x"]) == "Max 20x", "플랜: 개인 Max 는 등급만")
-    check(claudePlanLabel(["organizationType": "claude_pro", "userRateLimitTier": "default_claude_ai"]) == "Pro", "플랜: max 가 아닌 등급은 붙이지 않는다")
-    check(claudePlanLabel(["organizationType": "claude_newplan"]) == "newplan" && claudePlanLabel([:]) == nil, "플랜: 모르는 Claude 값은 그대로, 없으면 표시 안 함")
-    check(codexPlanLabel("prolite") == "Pro Lite" && codexPlanLabel("newplan") == "newplan", "플랜: Codex planType 이름")
-    check(codexPlanLabel("unknown") == nil && codexPlanLabel(nil) == nil, "플랜: Codex 플랜을 모르면 표시 안 함")
-    check(providerTitle("Codex", plan: "Pro Lite") == "Codex · Pro Lite" && providerTitle("Codex", plan: nil) == "Codex", "플랜: 메뉴 제목")
+    // 플랜 (2026-12-02 실제 값: Claude claude_team + team_tier_1, Codex prolite)
+    check(claudePlan(["organizationType": "claude_team", "seatTier": "team_tier_1", "userRateLimitTier": "default_claude_max_5x"])
+      == PlanInfo(name: "Team Premium", price: "월 $125 (연간 결제 시 $100)"), "플랜: Claude team_tier_1 = Team Premium 좌석")
+    check(claudePlan(["organizationType": "claude_team", "seatTier": "team_standard"])?.name == "Team Standard", "플랜: Claude Team Standard 좌석")
+    check(claudePlan(["organizationType": "claude_team", "seatTier": "team_new"]) == PlanInfo(name: "Team", price: nil), "플랜: 모르는 좌석은 가격 없이 Team")
+    check(claudePlan(["organizationType": "claude_max", "userRateLimitTier": "default_claude_max_20x"])?.name == "Ultra"
+      && claudePlan(["organizationType": "claude_max", "userRateLimitTier": "default_claude_max_5x"])?.name == "Max", "플랜: 개인 Max 5x = Max, 20x = Ultra")
+    check(claudePlan(["organizationType": "claude_pro"])?.price == "월 $22 (연간 결제 시 $19)", "플랜: Claude Pro 가격")
+    check(claudePlan(["organizationType": "claude_newplan"]) == PlanInfo(name: "newplan", price: nil) && claudePlan([:]) == nil,
+      "플랜: 모르는 Claude 값은 이름만, 없으면 표시 안 함")
+    check(codexPlan("prolite") == PlanInfo(name: "Pro 100", price: "월 ₩159,000") && codexPlan("pro")?.name == "Pro 200"
+      && codexPlan("promax")?.name == "Pro 500", "플랜: Codex prolite·pro·promax = Pro 100·200·500")
+    check(codexPlan("newplan") == PlanInfo(name: "newplan", price: nil) && codexPlan("unknown") == nil && codexPlan(nil) == nil,
+      "플랜: 모르는 Codex 값은 이름만, unknown 이면 표시 안 함")
+    check(providerTitle("Codex", plan: PlanInfo(name: "Pro 100", price: "월 ₩159,000")) == "Codex · Pro 100 · 월 ₩159,000"
+      && providerTitle("Codex", plan: PlanInfo(name: "Pro 200", price: nil)) == "Codex · Pro 200"
+      && providerTitle("Codex", plan: nil) == "Codex", "플랜: 메뉴 제목")
     let prolite = parseCodexLimits(json("""
     {"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":30,"windowDurationMins":10080,"resetsAt":1796372767},"secondary":null,"planType":"prolite"}}}
     """), measuredAt: now)
