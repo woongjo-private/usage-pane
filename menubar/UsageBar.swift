@@ -15,6 +15,8 @@ struct UsageWindow {
 struct Limits {
   let windows: [UsageWindow]
   let measuredAt: Date
+  // Codex 사용량 조회 응답의 planType (Claude 저장값에는 없다)
+  var plan: String? = nil
 }
 
 let STORE_DIR = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/plugins/store")
@@ -82,6 +84,52 @@ func readStore() -> Limits? {
     if best == nil || held.measuredAt > best!.measuredAt { best = held }
   }
   return best
+}
+
+// MARK: - 플랜
+
+// Claude Code 가 ~/.claude.json 의 oauthAccount 에 남기는 계정 정보에서 플랜 필드만 읽는다(토큰은 이 파일에 없다).
+let CLAUDE_CONFIG = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")
+let CLAUDE_PLAN_NAMES = ["pro": "Pro", "max": "Max", "team": "Team", "enterprise": "Enterprise"]
+
+// organizationType(claude_team 등)과 userRateLimitTier(default_claude_max_5x 등)로 이름을 만든다.
+// 2026-12-02 실제 값: Team 좌석 = claude_team + default_claude_max_5x → "Team (Max 5x)". 모르는 값은 원래 값을 그대로 보인다.
+func claudePlanLabel(_ account: [String: Any]) -> String? {
+  let org = (account["organizationType"] as? String).flatMap { value -> String? in
+    let name = value.hasPrefix("claude_") ? String(value.dropFirst("claude_".count)) : value
+    return name.isEmpty ? nil : name
+  }
+  let tier = (account["userRateLimitTier"] as? String).flatMap { value -> String? in
+    guard let r = value.range(of: "claude_max_"), r.upperBound < value.endIndex else { return nil }
+    return "Max \(value[r.upperBound...])"
+  }
+  switch (org, tier) {
+  case ("max"?, let tier?): return tier
+  case (let org?, let tier?): return "\(CLAUDE_PLAN_NAMES[org] ?? org) (\(tier))"
+  case (let org?, nil): return CLAUDE_PLAN_NAMES[org] ?? org
+  case (nil, let tier?): return tier
+  case (nil, nil): return nil
+  }
+}
+
+func readClaudePlan() -> String? {
+  guard let data = FileManager.default.contents(atPath: CLAUDE_CONFIG.path),
+        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let account = obj["oauthAccount"] as? [String: Any] else { return nil }
+  return claudePlanLabel(account)
+}
+
+// 2026-12-02 실제 값: "prolite". 모르는 값은 원래 값을 그대로 보인다.
+let CODEX_PLAN_NAMES = ["free": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "Pro Lite",
+                        "team": "Team", "business": "Business", "enterprise": "Enterprise", "edu": "Edu"]
+
+func codexPlanLabel(_ planType: String?) -> String? {
+  guard let plan = planType, !plan.isEmpty, plan != "unknown" else { return nil }
+  return CODEX_PLAN_NAMES[plan] ?? plan
+}
+
+func providerTitle(_ provider: String, plan: String?) -> String {
+  plan.map { "\(provider) · \($0)" } ?? provider
 }
 
 // 저장값이 없거나(0) 범위를 벗어나면 기본값·경계값으로 맞춘다.
@@ -191,16 +239,23 @@ struct MenuLine {
 }
 
 func menuLines(_ limits: Limits?, now: Date, codex: Bool = false) -> [MenuLine] {
+  // Codex 는 조회는 됐는데 5시간·주간 창이 하나도 없을 수 있다(알 수 없는 창 길이 등).
+  if codex, let limits, limits.windows.isEmpty {
+    return [MenuLine(text: "5시간·주간 한도 정보가 없습니다", indent: 0), MenuLine(text: agoText(limits.measuredAt, now: now), indent: 0)]
+  }
   guard let limits, !limits.windows.isEmpty else {
     return [
       MenuLine(text: "아직 측정한 한도 값이 없습니다", indent: 0),
-      MenuLine(text: codex ? "계정에서 5시간·주간 한도가 제공되지 않았습니다" : "Claude Code 세션이 응답을 한 번 받으면 표시됩니다", indent: 1),
+      MenuLine(text: codex ? "Codex 사용량을 조회하면 표시됩니다" : "Claude Code 세션이 응답을 한 번 받으면 표시됩니다", indent: 1),
     ]
   }
   var lines: [MenuLine] = []
   if codex {
-    for kind in ORDER where !limits.windows.contains(where: { $0.kind == kind }) {
-      lines.append(MenuLine(text: "\(LABELS[kind]!) — (계정에서 제공하지 않음)", indent: 0))
+    // 플랜에 따라 창이 하나만 있다(예: Pro Lite 는 주간만). 0% 나 무제한으로 보이지 않게 없는 이유를 적는다.
+    let present = ORDER.filter { kind in limits.windows.contains { $0.kind == kind } }
+    let only = present.compactMap { SHORT_LABELS[$0] }.joined(separator: "·")
+    for kind in ORDER where !present.contains(kind) {
+      lines.append(MenuLine(text: "\(SHORT_LABELS[kind]!) 한도 없음 — 이 플랜은 \(only) 한도만 있습니다", indent: 0))
     }
   }
   for w in sortWindows(limits.windows) {
@@ -631,8 +686,9 @@ final class UsageBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuIte
       index += 1
     }
     for (provider, lines) in [
-      ("Claude Code", menuLines(limits, now: now)),
-      ("Codex", codexMenuLines(codexLimits, now: now, error: codexError, refreshing: codexRefreshing)),
+      (providerTitle("Claude Code", plan: readClaudePlan()), menuLines(limits, now: now)),
+      (providerTitle("Codex", plan: codexPlanLabel(codexLimits?.plan)),
+       codexMenuLines(codexLimits, now: now, error: codexError, refreshing: codexRefreshing)),
     ] {
       if index > 0 { add(.separator()) }
       let header = NSMenuItem(title: provider, action: nil, keyEquivalent: "")
@@ -666,11 +722,11 @@ func printOnce() {
   let codex = readCodex()
   let codexLimits = try? codex.get()
   print("[메뉴 막대]\n\(barText("Claude", limits: limits, now: now))\n\(barText("Codex", limits: codexLimits, now: now, codex: true))")
-  print("[Claude Code]")
+  print("[\(providerTitle("Claude Code", plan: readClaudePlan()))]")
   for line in menuLines(limits, now: now) {
     print(String(repeating: "  ", count: line.indent + 1) + line.text)
   }
-  print("[Codex]")
+  print("[\(providerTitle("Codex", plan: codexPlanLabel(codexLimits?.plan)))]")
   if case .failure(let error) = codex { print("  \(error.description)") }
   else {
     for line in menuLines(codexLimits, now: now, codex: true) {

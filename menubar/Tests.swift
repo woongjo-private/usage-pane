@@ -89,7 +89,23 @@ struct Tests {
       "Codex: 잘못된 비율은 없는 값으로 처리")
     let expired = Limits(windows: [UsageWindow(kind: "five_hour", percentUsed: 90, resetsAt: now)], measuredAt: now)
     check(barParts(expired, now: later, codex: true)[0].used == nil, "Codex: 리셋 뒤 새 조회 전에는 미확인")
-    check(menuLines(weekly, now: now, codex: true).contains { $0.text.contains("계정에서 제공하지 않음") }, "Codex: 없는 창은 메뉴에서 설명")
+    check(menuLines(weekly, now: now, codex: true).first?.text == "5시간 한도 없음 — 이 플랜은 주간 한도만 있습니다", "Codex: 플랜에 없는 창은 메뉴에서 설명")
+    let emptyCodex = Limits(windows: [], measuredAt: now)
+    check(menuLines(emptyCodex, now: now, codex: true).first?.text == "5시간·주간 한도 정보가 없습니다", "Codex: 창이 하나도 없으면 정보 없음")
+
+    // 플랜 (2026-12-02 실제 값: Claude Team 좌석, Codex prolite)
+    check(claudePlanLabel(["organizationType": "claude_team", "userRateLimitTier": "default_claude_max_5x", "seatTier": "team_tier_1"]) == "Team (Max 5x)",
+      "플랜: Claude Team 좌석과 사용 한도 등급")
+    check(claudePlanLabel(["organizationType": "claude_max", "userRateLimitTier": "default_claude_max_20x"]) == "Max 20x", "플랜: 개인 Max 는 등급만")
+    check(claudePlanLabel(["organizationType": "claude_pro", "userRateLimitTier": "default_claude_ai"]) == "Pro", "플랜: max 가 아닌 등급은 붙이지 않는다")
+    check(claudePlanLabel(["organizationType": "claude_newplan"]) == "newplan" && claudePlanLabel([:]) == nil, "플랜: 모르는 Claude 값은 그대로, 없으면 표시 안 함")
+    check(codexPlanLabel("prolite") == "Pro Lite" && codexPlanLabel("newplan") == "newplan", "플랜: Codex planType 이름")
+    check(codexPlanLabel("unknown") == nil && codexPlanLabel(nil) == nil, "플랜: Codex 플랜을 모르면 표시 안 함")
+    check(providerTitle("Codex", plan: "Pro Lite") == "Codex · Pro Lite" && providerTitle("Codex", plan: nil) == "Codex", "플랜: 메뉴 제목")
+    let prolite = parseCodexLimits(json("""
+    {"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":30,"windowDurationMins":10080,"resetsAt":1796372767},"secondary":null,"planType":"prolite"}}}
+    """), measuredAt: now)
+    check(prolite?.plan == "prolite" && prolite?.windows.map(\.kind) == ["seven_day"], "플랜: Codex 사용량 응답의 planType")
 
     // 메뉴를 연 채로 새로고침하므로 조회 중에도 줄 수가 같아야 아래 항목이 밀리지 않는다.
     for (name, held) in [("값 있음", both), ("값 없음", nil)] as [(String, Limits?)] {

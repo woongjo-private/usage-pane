@@ -45,7 +45,7 @@ func parseCodexLimits(_ result: [String: Any], measuredAt: Date) -> Limits? {
     let reset = number(window["resetsAt"]).flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
     return UsageWindow(kind: kind, percentUsed: used, resetsAt: reset)
   }
-  return Limits(windows: windows, measuredAt: measuredAt)
+  return Limits(windows: windows, measuredAt: measuredAt, plan: bucket["planType"] as? String)
 }
 
 func findCodexExecutable() -> URL? {
