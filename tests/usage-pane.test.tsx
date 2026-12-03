@@ -33,6 +33,7 @@ const BAND = {
   component: 'AbovePrompt',
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 100,
@@ -216,3 +217,38 @@ test('리셋 시각이 지나면 0% 로 보여 준다', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /리셋됨/ }))?.text).toBe('14:30 리셋됨 · 다음 응답 뒤 갱신')
   await ui.unmount()
 })
+
+// 50% 미만은 기본 글자색, 50% 초록, 70% 노랑, 80% 주황, 90% 빨강.
+const TONES: [number, string | undefined][] = [
+  [49.9, undefined],
+  [50, 'success'],
+  [69.9, 'success'],
+  [70, 'warning'],
+  [79.9, 'warning'],
+  [80, '#ff8700'],
+  [89.9, '#ff8700'],
+  [90, 'error'],
+  [100, 'error'],
+]
+
+for (const [used, color] of TONES) {
+  test(`${used}% 는 ${color ?? '기본 글자색'} 으로 그린다`, async ($, on) => {
+    mock.clock(on, { now: NOW })
+    sharedStore(on)
+    engine(on, { ...USAGE, rateLimits: [{ ...FIVE_HOUR, percentUsed: used }] })
+
+    await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+
+    const text = new RegExp(`^${String(used).replace('.', '\\.')}%$`)
+    for (const mount of [BAND, PANE]) {
+      const ui = await $.ui.mount({ ...mount, surface: 'terminal' })
+      const shown = await ui.findAll({ type: 'Text', text })
+      expect(shown.length).toBeGreaterThan(0)
+      for (const el of shown) expect(el.props.color).toBe(color)
+      const bars = await ui.findAll({ type: 'Text', text: /^[█░]+$/ })
+      expect(bars.length).toBeGreaterThan(0)
+      for (const el of bars) expect(el.props.color).toBe(color)
+      await ui.unmount()
+    }
+  })
+}

@@ -83,11 +83,16 @@ function bar(percent: number, cells: number): string {
   return '█'.repeat(filled) + '░'.repeat(cells - filled)
 }
 
-function tone(used: number): Color {
-  if (used >= 90) return 'error'
-  if (used >= 70) return 'warning'
+// 테마 키에 주황이 없어 80% 단계만 원색을 쓴다. 나머지는 밝은·어두운 테마를 따르는 키.
+const ORANGE = '#ff8700'
 
-  return 'success'
+function tone(used: number): Color | undefined {
+  if (used >= 90) return 'error'
+  if (used >= 80) return ORANGE
+  if (used >= 70) return 'warning'
+  if (used >= 50) return 'success'
+
+  return undefined
 }
 
 function pad(n: number): string {
