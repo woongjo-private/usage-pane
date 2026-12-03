@@ -164,9 +164,14 @@ func sortWindows(_ windows: [UsageWindow]) -> [UsageWindow] {
     .map(\.element)
 }
 
+// usage-pane mod 와 같은 단계: 50% 미만 기본, 50 초록·70 노랑·80 주황·90 빨강.
+// 사용 %는 정수로 보이므로 69.6%가 "70%"로 보일 때 색도 70% 단계를 따르게 반올림한 값으로 고른다.
 func toneColor(_ used: Double) -> NSColor? {
-  if used >= 90 { return .systemRed }
-  if used >= 70 { return .systemOrange }
+  let shown = used.rounded()
+  if shown >= 90 { return .systemRed }
+  if shown >= 80 { return .systemOrange }
+  if shown >= 70 { return .systemYellow }
+  if shown >= 50 { return .systemGreen }
   return nil
 }
 

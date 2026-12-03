@@ -51,6 +51,15 @@ struct Tests {
     check(usedOf(held!.windows[0], now: later) == 0, "usedOf: 리셋 지나면 0%")
     check(percentText(43.5) == "44%" && percentText(27.0) == "27%" && percentText(100) == "100%", "percentText: 정수로 반올림")
 
+    // 사용량 색: 50% 미만 기본, 50 초록·70 노랑·80 주황·90 빨강. 보이는 정수 기준.
+    let tones: [(Double, NSColor?)] = [
+      (49.4, nil), (49.5, .systemGreen), (69.4, .systemGreen), (69.5, .systemYellow), (79.4, .systemYellow),
+      (79.5, .systemOrange), (89.4, .systemOrange), (89.5, .systemRed), (100, .systemRed),
+    ]
+    for (used, color) in tones {
+      check(toneColor(used) == color, "toneColor: \(used)% → \(percentText(used)) 단계 색")
+    }
+
     // 오래된 측정값도 흐리게 그리지 않는다
     let oldRow = statusRow("Claude", limits: held, now: held!.measuredAt.addingTimeInterval(60 * 60))
     var colors: [NSColor] = []
